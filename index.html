@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PharmAI 臨床藥事 AI 輔助與衛教工作台｜Pharmacist AI Liaison PoC</title>
+  <meta name="description" content="藥劑部臨床藥事 AI 概念驗證原型：整合 Cockcroft-Gault 腎功能劑量初篩、藥物交互作用警示、分齡多語用藥衛教單生成、SOAP 照會草稿與醫療個資去識別化遮罩工具。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=JetBrains+Mono:wght@400;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">Rx</div>
+        <div>
+          <h1 class="brand-title">PharmAI 臨床藥事 AI 輔助與衛教工作台</h1>
+          <p class="brand-subtitle">Pharmacist AI Liaison PoC · 腎功能劑量初篩 × 多語分眾衛教 × 去識別化資安防護</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span class="safety-notice" id="engine-status-badge">內建實證規則引擎運作中（零個資外傳）</span>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-open-api-modal">選配串接 Gemini API</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="app-container">
+    <section class="scenario-bar" aria-label="臨床模擬處方快速載入">
+      <span class="scenario-label">一鍵載入臨床高風險模擬處方：</span>
+      <div class="scenario-buttons" id="scenario-buttons">
+        <button type="button" class="scenario-chip active" data-scenario="afib_ckd" id="chip-afib-ckd">情境 A：心房顫動＋CKD 多重用藥</button>
+        <button type="button" class="scenario-chip" data-scenario="doac_caregiver" id="chip-doac-caregiver">情境 B：DOAC 交互作用＋外籍看護雙語衛教</button>
+        <button type="button" class="scenario-chip" data-scenario="chronic_inhaler" id="chip-chronic-inhaler">情境 C：三高慢病＋吸入劑高齡大字衛教</button>
+        <button type="button" class="scenario-chip" data-scenario="renal_abx" id="chip-renal-abx">情境 D：住院抗生素腎功能減量審核</button>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <!-- Left Column: Patient Parameters & Regimen -->
+      <aside class="panel left-column" aria-label="病患生理參數與模擬處方清單">
+        <div class="panel-header">
+          <h2 class="panel-title">模擬病患參數（去識別化）</h2>
+          <button type="button" class="btn btn-outline btn-sm" id="btn-reset-case">重設情境</button>
+        </div>
+        <div class="panel-body">
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="pt-age">年齡（歲）</label>
+              <input type="number" id="pt-age" min="18" max="110" value="78" />
+            </div>
+            <div class="form-field">
+              <label for="pt-sex">生理性別</label>
+              <select id="pt-sex">
+                <option value="F" selected>女性 (× 0.85)</option>
+                <option value="M">男性 (× 1.00)</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="pt-weight">體重（kg）</label>
+              <input type="number" id="pt-weight" min="25" max="200" step="0.5" value="52" />
+            </div>
+            <div class="form-field">
+              <label for="pt-scr">血清肌酸酐 SCr (mg/dL)</label>
+              <input type="number" id="pt-scr" min="0.3" max="12" step="0.1" value="1.6" />
+            </div>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 0.9rem;">
+            <label for="pt-allergy">藥物過敏史／特殊病史備註</label>
+            <input type="text" id="pt-allergy" value="心房顫動、第 2 型糖尿病、CKD Stage 3b；無已知藥物過敏 (NKDA)" />
+          </div>
+
+          <div class="renal-box" aria-live="polite">
+            <div class="renal-row">
+              <span class="renal-label">預估肌酸酐清除率 (Cockcroft-Gault)</span>
+              <span class="renal-value" id="crcl-display">-- mL/min</span>
+            </div>
+            <div class="renal-formula" id="crcl-formula-detail">計算中...</div>
+          </div>
+
+          <div class="form-field" style="margin-bottom: 0.5rem;">
+            <label for="med-selector">處方藥品清單（可新增／移除測試即時審核）</label>
+          </div>
+          <div class="med-add-row">
+            <select id="med-selector" aria-label="選擇要加入處方的藥品"></select>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-add-med">＋加入</button>
+          </div>
+
+          <ul class="med-list" id="med-list" aria-label="目前處方藥品"></ul>
+        </div>
+      </aside>
+
+      <!-- Right Column: Clinical Alerts & AI Assist Tabs -->
+      <section class="panel" aria-label="AI 臨床藥事輔助工作區">
+        <nav class="tab-nav" role="tablist">
+          <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-tab="tab-education" id="nav-tab-education">1. 分齡／多語用藥衛教單生成</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tab-soap" id="nav-tab-soap">2. SOAP 藥事照會與 ADR 評估</button>
+          <button type="button" class="tab-btn" role="tab" aria-selected="false" data-tab="tab-privacy" id="nav-tab-privacy">3. 個資去識別化遮罩與自動化腳本</button>
+        </nav>
+
+        <!-- Tab 1: Patient Education & Alerts -->
+        <div class="tab-pane active" id="tab-education" role="tabpanel">
+          <div id="clinical-alerts-container" class="alerts-stack" aria-live="polite"></div>
+
+          <div class="toolbar-row">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem;">
+              <label for="edu-audience" style="font-size: 0.84rem; font-weight: 700;">衛教對象與語系：</label>
+              <select id="edu-audience" style="font-family: inherit; font-size: 0.85rem; padding: 0.4rem 0.65rem; border-radius: 6px; border: 1px solid var(--border-strong);">
+                <option value="elderly">高齡長者白話大字版（字級放大＋重點口語化）</option>
+                <option value="standard">一般成人標準衛教版</option>
+                <option value="bilingual_id">繁中＋印尼語雙語版（外籍家庭看護協同照護）</option>
+                <option value="bilingual_vi">繁中＋越南語雙語版（外籍家庭看護協同照護）</option>
+                <option value="english">English International Clinic Handout</option>
+              </select>
+            </div>
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+              <button type="button" class="btn btn-outline btn-sm" id="btn-llm-polish" title="若有設定 Gemini API Key 可呼叫模型深度潤飾">AI 語氣潤飾</button>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-copy-handout">複製衛教文字</button>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-print-handout">列印 A4 衛教單</button>
+            </div>
+          </div>
+
+          <article class="handout-sheet" id="handout-sheet"></article>
+
+          <div class="verify-box">
+            <p class="verify-title">Human-in-the-Loop 藥師專業覆核檢核點（防範 AI 幻覺安全機制）</p>
+            <div class="verify-checks">
+              <label><input type="checkbox" id="chk-dose" checked /> 已核對處方頻次與病人腎功能 (CrCl) 相符</label>
+              <label><input type="checkbox" id="chk-ddi" checked /> 已確認高警訊交互作用與飲食禁忌正確無誤</label>
+              <label><input type="checkbox" id="chk-teachback" /> 已執行病患／照護者回覆示教 (Teach-back)</label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: SOAP & Naranjo ADR -->
+        <div class="tab-pane" id="tab-soap" role="tabpanel">
+          <div class="toolbar-row">
+            <div>
+              <strong style="font-size: 0.92rem;">結構化 SOAP 臨床藥事照會建議草稿</strong>
+              <div style="font-size: 0.78rem; color: var(--text-secondary);">自動彙整左側病患 CrCl、DDI 機轉與實證替代建議，可直接貼入藥事照護紀錄編修</div>
+            </div>
+            <div style="display: flex; gap: 0.5rem;">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-copy-soap">複製 SOAP 紀錄</button>
+            </div>
+          </div>
+
+          <textarea class="mono-output" id="soap-output" aria-label="SOAP 藥事照會建議草稿"></textarea>
+
+          <div class="naranjo-box">
+            <div class="toolbar-row" style="margin-bottom: 0.6rem; padding-bottom: 0.5rem;">
+              <div>
+                <strong style="font-size: 0.92rem;">Naranjo 藥物不良反應（ADR）因果關係快速評分輔助</strong>
+                <div style="font-size: 0.78rem; color: var(--text-secondary);">勾選臨床觀察結果，自動計算分數級距並插入 ADR 通報摘要文字</div>
+              </div>
+              <span class="safety-notice" id="naranjo-score-badge">目前總分：5 分（極有可能 Probable）</span>
+            </div>
+            <div id="naranjo-questions"></div>
+            <div style="margin-top: 0.75rem; display: flex; justify-content: flex-end;">
+              <button type="button" class="btn btn-outline btn-sm" id="btn-append-adr">將 ADR 評估結果附加至上方 SOAP</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 3: PHI De-identification & Python Automation -->
+        <div class="tab-pane" id="tab-privacy" role="tabpanel">
+          <div style="margin-bottom: 1.25rem;">
+            <div class="toolbar-row" style="margin-bottom: 0.65rem; padding-bottom: 0.55rem;">
+              <div>
+                <strong style="font-size: 0.92rem;">醫療個資去識別化自動遮罩器（PHI Redaction Guard）</strong>
+                <div style="font-size: 0.78rem; color: var(--text-secondary);">於瀏覽器本地端自動偵測並遮蔽姓名、身分證字號、病歷號、電話與生日，確保使用生成式 AI 符合醫院資安規範</div>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm" id="btn-copy-redacted">複製安全 Prompt</button>
+            </div>
+
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label for="raw-clinical-text">原始臨床交班／諮詢文字（測試輸入假名與假證號）</label>
+                <textarea id="raw-clinical-text" rows="6">病患王小明（病歷號：01849203，身分證：B123456789，生日 1948/05/19，電話 0912-345-678）於門診領取 Warfarin 5mg QD 與新開立之 Amiodarone 200mg QD，家屬來電詢問牙齦輕微滲血且詢問是否可吃柚子，請協助整理衛教回覆重點。</textarea>
+              </div>
+              <div class="form-field">
+                <label for="redacted-prompt-text">自動去識別化後之安全 AI 提示詞（可安心送交 LLM）</label>
+                <textarea id="redacted-prompt-text" rows="6" readonly style="background-color: #f4f8f7;"></textarea>
+              </div>
+            </div>
+            <div id="redaction-stats" style="font-size: 0.8rem; color: var(--sev-ok-text); font-weight: 600;"></div>
+          </div>
+
+          <div style="border-top: 1px solid var(--border-light); padding-top: 1.1rem;">
+            <div class="toolbar-row" style="margin-bottom: 0.65rem; padding-bottom: 0.55rem;">
+              <div>
+                <strong style="font-size: 0.92rem;">藥庫異常耗用與效期預警 Python 自動化分析腳本（隨附於 GitHub `scripts/`）</strong>
+                <div style="font-size: 0.78rem; color: var(--text-secondary);">結合藥師日常 Excel 報表與 Python Z-score 統計偵測急診／病房高警訊藥品異常請領波動</div>
+              </div>
+              <button type="button" class="btn btn-outline btn-sm" id="btn-copy-python">複製 Python 腳本</button>
+            </div>
+            <pre class="mono-output" id="python-script-preview" style="margin: 0; max-height: 260px; overflow-y: auto;"></pre>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="footer-note">
+    免責與資安聲明：本作品為申請「AI 藥師（種子級 Pharmacist AI Liaison）」開發之臨床藥事 AI 概念驗證系統（PoC Demo）。所有預設案例均為合成模擬數據，不含任何真實病患資料；所有藥事建議與衛教單均須經執業藥師專業覆核。
+  </footer>
+
+  <!-- Optional Gemini API Modal -->
+  <div class="modal-backdrop" id="api-modal" role="dialog" aria-modal="true" aria-labelledby="api-modal-title">
+    <div class="modal-card">
+      <h3 id="api-modal-title" style="margin-top: 0; margin-bottom: 0.5rem;">選配串接 Gemini API（本地端安全模式）</h3>
+      <p style="font-size: 0.84rem; color: var(--text-secondary); margin-top: 0;">
+        本系統<strong>免填金鑰即可 100% 完整運作所有臨床規則與雙語衛教生成</strong>。若您希望體驗即時大型語言模型（<code>gemini-2.5-flash</code>）語氣潤飾，可貼上個人 API Key（僅暫存於當前瀏覽器記憶體，重新整理即清除，且送出前強制執行個資遮罩）。
+      </p>
+      <div class="form-field" style="margin-bottom: 1rem;">
+        <label for="gemini-api-key">Gemini API Key（選填）</label>
+        <input type="password" id="gemini-api-key" placeholder="AIzaSy..." autocomplete="off" />
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 0.5rem;">
+        <button type="button" class="btn btn-outline btn-sm" id="btn-clear-api">清除金鑰</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-api">儲存並套用</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>
